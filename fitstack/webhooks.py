@@ -37,6 +37,7 @@ def post_webhook(
     }
     if secret:
         ts, sig = sign_payload(body_bytes, secret)
+        headers["Authorization"] = f"Bearer {secret}"
         headers["X-FITstack-Timestamp"] = ts
         headers["X-FITstack-Signature"] = sig
         headers["X-Webhook-Secret"] = secret
