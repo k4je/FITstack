@@ -98,6 +98,11 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 "time": {"type": "string", "description": "HH:MM"},
                 "lbs": {"type": "number"},
                 "notes": {"type": "string"},
+                "skip_google_health": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "Set true to store locally only without pushing to Google Health.",
+                },
                 "already_synced": {
                     "type": "boolean",
                     "default": False,

@@ -390,6 +390,63 @@ class ApiMcpWebIntegrationTests(unittest.TestCase):
         eod = json.loads(b)["result"]["structuredContent"]
         self.assertTrue(any("Creatine" in m for m in eod["possible_missing_items"]))
 
+    def test_grok_qa_fixes_weight_skip_gluten_guard_and_blank_set(self) -> None:
+        # 1. log_weight with skip_google_health=True and already_synced=True never calls Google Health
+        before = len(self.mock_gh.logged_weights)
+        s1, b1 = self._req(
+            "POST",
+            "/api/weights",
+            body={"date": "2026-12-06", "time": "09:50", "lbs": 175.0, "already_synced": True},
+        )
+        self.assertEqual(s1, 201)
+        self.assertEqual(json.loads(b1)["weight"]["sync_status"], "synced")
+        s2, b2 = self._req(
+            "POST",
+            "/api/weights",
+            body={"date": "2026-12-07", "time": "09:00", "lbs": 174.8, "skip_google_health": True},
+        )
+        self.assertEqual(s2, 201)
+        self.assertEqual(json.loads(b2)["weight"]["sync_status"], "skipped")
+        self.assertEqual(len(self.mock_gh.logged_weights), before)
+
+        # 2. Gluten-free guardrail blocks plain 'panko' but allows 'GF panko'
+        base_picks = {
+            "title": "Kitchen Picks",
+            "actions": [
+                {"do": "Hit protein target"},
+                {"do": "Add fiber at lunch"},
+                {"do": "Wrap up dinner by 8 PM"},
+            ],
+            "dinner_ideas": {
+                "items": [{"name": "Baked salmon", "notes": "Top with panko and herbs"}]
+            },
+        }
+        sb, bb = self._req("PUT", "/api/kitchen-picks", body=base_picks)
+        self.assertEqual(sb, 400)
+        self.assertIn("panko", bb.lower())
+
+        base_picks["dinner_ideas"]["items"][0]["notes"] = "Top with GF panko and herbs"
+        sg, _ = self._req("PUT", "/api/kitchen-picks", body=base_picks)
+        self.assertEqual(sg, 200)
+
+        # 3. Blank set on lift stays blank (not replaced by list position)
+        sw, bw = self._req(
+            "POST",
+            "/api/workouts",
+            body={
+                "date": "2026-12-07",
+                "workout": "Upper A",
+                "sets": [
+                    {"exercise": "bench press", "set": "1", "weight": "135", "reps": "8"},
+                    {"exercise": "warmup note", "set": "", "weight": "", "reps": "", "notes": "shoulder mobility"},
+                ],
+            },
+        )
+        self.assertEqual(sw, 201)
+        entries = json.loads(bw)["entries"]
+        self.assertEqual(entries[0]["set_label"], "1")
+        self.assertEqual(entries[1]["set_label"], "")
+
     def test_scheduler_fires_once_per_day_and_creates_backup(self) -> None:
         sched = DailyScheduler(self.service, self.settings)
         tz = ZoneInfo("America/New_York")

@@ -427,7 +427,9 @@ class Database:
                     entry["date"],
                     entry["workout"],
                     entry["exercise"],
-                    str(entry.get("set_label") or entry.get("set") or "1"),
+                    str(entry["set_label"]) if entry.get("set_label") is not None else (
+                        str(entry["set"]) if entry.get("set") is not None else ""
+                    ),
                     str(entry.get("weight") if entry.get("weight") is not None else ""),
                     str(entry.get("reps") if entry.get("reps") is not None else ""),
                     entry.get("notes") or "",

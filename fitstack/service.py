@@ -59,6 +59,61 @@ def _validate_time(value: str | None, default: str = "12:00") -> str:
     raise ValidationError(f"Invalid time {raw!r}; expected HH:MM or HH:MM:SS")
 
 
+_GLUTEN_TERMS = re.compile(
+    r"\b("
+    r"panko|wheat|barley|rye|seitan|farro|couscous|orzo|bulgur|spelt|"
+    r"breadcrumbs?|croutons?|soy\s+sauce|flour|pasta|noodles?|tortillas?|"
+    r"bread|bagels?|pita|pretzels?|crackers?"
+    r")\b",
+    re.I,
+)
+_GF_SAFE_PHRASES = re.compile(
+    r"(?i)(gluten[-\s]?free|\bgf\b|tamari|coconut\s+aminos|"
+    r"(?:almond|coconut|rice|oat|chickpea|tapioca|cassava)\s+flour|"
+    r"corn\s+tortillas?|rice\s+noodles?|"
+    r"(?:chickpea|lentil|bean|brown\s+rice|rice)\s+pasta|"
+    r"buckwheat|no\s+bread|skip\s+the\s+bread|without\s+bread)"
+)
+
+
+def _find_gluten_violations(picks_doc: dict[str, Any]) -> list[str]:
+    """Scan Kitchen Picks recommendations (not food_quality ding lists) for unqualified gluten items."""
+    entries: list[tuple[str, str]] = []
+    for idx, act in enumerate(picks_doc.get("actions") or []):
+        if isinstance(act, dict):
+            entries.append((f"actions[{idx}].do", str(act.get("do") or "")))
+            entries.append((f"actions[{idx}].why", str(act.get("why") or "")))
+    keep = picks_doc.get("keep_stocked") or {}
+    if isinstance(keep, dict):
+        for aisle, items in keep.items():
+            for idx, text in enumerate(items or []):
+                entries.append((f"keep_stocked.{aisle}[{idx}]", str(text)))
+    for section in ("snacks", "swaps"):
+        raw = picks_doc.get(section)
+        items = raw.get("items") if isinstance(raw, dict) else raw
+        for idx, text in enumerate(items or []):
+            entries.append((f"{section}[{idx}]", str(text)))
+    dinners_raw = picks_doc.get("dinner_ideas")
+    dinners = dinners_raw.get("items") if isinstance(dinners_raw, dict) else dinners_raw
+    for idx, item in enumerate(dinners or []):
+        if isinstance(item, dict):
+            combo = f"{item.get('name') or ''} — {item.get('notes') or ''}"
+            entries.append((f"dinner_ideas[{idx}]", combo))
+        else:
+            entries.append((f"dinner_ideas[{idx}]", str(item)))
+
+    violations: list[str] = []
+    for loc, text in entries:
+        if not text:
+            continue
+        if _GF_SAFE_PHRASES.search(text):
+            continue
+        matches = sorted({m.group(1).lower() for m in _GLUTEN_TERMS.finditer(text)})
+        if matches:
+            violations.append(f"{loc} contains unqualified {', '.join(matches)}")
+    return violations
+
+
 def _normalize_dedup_key(name: str, time_hhmm: str, calories: float) -> tuple[str, str, int]:
     norm = re.sub(r"\s+", " ", (name or "").strip().lower())
     return (norm, (time_hhmm or "")[:5], int(round(float(calories or 0))))
@@ -311,6 +366,8 @@ class FitStackService:
         grams = round(lbs_to_grams(lbs), 2)
 
         already_synced = bool(payload.get("already_synced", False))
+        skip_gh = bool(payload.get("skip_google_health", False))
+        initial_status = "synced" if already_synced else ("skipped" if skip_gh else "pending")
         weight, created = self.db.insert_weight(
             {
                 "id": payload.get("id"),
@@ -320,11 +377,11 @@ class FitStackService:
                 "lbs": lbs,
                 "grams": grams,
                 "notes": str(payload.get("notes") or "").strip(),
-                "sync_status": "synced" if already_synced else "pending",
+                "sync_status": initial_status,
             }
         )
 
-        sync_now = payload.get("sync_google", not already_synced)
+        sync_now = payload.get("sync_google", not (already_synced or skip_gh))
         if sync_now and weight["sync_status"] == "pending" and self.google.is_configured():
             local_dt = datetime.combine(
                 date.fromisoformat(day_str),
@@ -368,13 +425,14 @@ class FitStackService:
                 item_idem = item.get("idempotency_key") or (
                     f"{base_idem}:{idx}" if base_idem else None
                 )
+                raw_set = item.get("set") if "set" in item else item.get("set_label")
                 row, _ = self.db.insert_workout(
                     {
                         "idempotency_key": item_idem,
                         "date": day_str,
                         "workout": workout_name,
                         "exercise": ex,
-                        "set_label": item.get("set") or item.get("set_label") or str(idx + 1),
+                        "set_label": "" if raw_set is None else str(raw_set),
                         "weight": item.get("weight", ""),
                         "reps": item.get("reps", ""),
                         "notes": item.get("notes", ""),
@@ -386,6 +444,7 @@ class FitStackService:
         exercise = str(payload.get("exercise") or "").strip()
         if not exercise:
             raise ValidationError("Field 'exercise' (or 'sets' array) is required.")
+        raw_set = payload.get("set") if "set" in payload else payload.get("set_label")
         row, created = self.db.insert_workout(
             {
                 "id": payload.get("id"),
@@ -393,7 +452,7 @@ class FitStackService:
                 "date": day_str,
                 "workout": workout_name,
                 "exercise": exercise,
-                "set_label": payload.get("set") or payload.get("set_label") or "1",
+                "set_label": "" if raw_set is None else str(raw_set),
                 "weight": payload.get("weight", ""),
                 "reps": payload.get("reps", ""),
                 "notes": payload.get("notes", ""),
@@ -437,6 +496,14 @@ class FitStackService:
         for i, item in enumerate(actions):
             if not isinstance(item, dict) or not str(item.get("do") or "").strip():
                 raise ValidationError(f"actions[{i}] requires a non-empty 'do' string.")
+        if self.get_goals().get("gluten_free", True):
+            violations = _find_gluten_violations(picks_doc)
+            if violations:
+                raise ValidationError(
+                    "Gluten-free guardrail blocked Kitchen Picks update. "
+                    "Qualify as gluten-free (e.g. 'GF panko') or swap out: "
+                    + "; ".join(violations)
+                )
         self.db.set_kv("kitchen_picks", picks_doc)
         return picks_doc
 
