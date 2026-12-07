@@ -1,12 +1,15 @@
 # FITstack
 
-**FITstack — a Grok Fitness and Health Journal.**
+**FITstack — simple, sustainable fitness habits powered by an adaptive AI coach.**
 
-A self-hosted, zero-dependency Python backend, **Streamable HTTP MCP server**, **Google Health API v4** sync engine, **Kitchen Picks** household meal board, and personal **Health Dashboard** designed to run on a Raspberry Pi (`pi-server`) behind **Tailscale**.
+Most fitness trackers fail the moment they turn into a second job. FITstack connects just a few effortless daily signals—wearing your watch and snapping quick meal photos—to an AI accountability coach that tracks the details you don't want to carry in your head, adapts as you progress, and turns insights into a shared household meal board (**Kitchen Picks**) and a private **Health Dashboard**.
 
-- **Front end stays in Grok Bot:** Snap meal photos, text shorthand (`DC and hb`, `whey`), get coaching, end-of-day wrap-ups, and 8 AM data-only check-ins across phone and desktop.
-- **Google Health + Pixel Watch:** Zero-effort passive sensor capture (sleep stages, steps, AZM, RHR, HRV, exercises) and permanent nutrition/weight storage (now including `DIETARY_FIBER` and `SUGAR`).
-- **Self-hosted on `pi-server`:** SQLite persistence, automated daily scheduling + signed Grok webhooks, direct Kitchen Picks serving (no public Google Drive file), and a private Health Dashboard accessible anywhere over Tailscale.
+- **Front end stays in Grok Bot:** Snap meal photos, text shorthand (`DC and hb`, `whey`), get adaptive coaching, workouts, 8 PM wrap-ups, and 8 AM data-only check-ins across phone and desktop.
+- **5-Minute AI Coach Onboarding:** Download and drop [docs/fit-coach-setup-pack.md](docs/fit-coach-setup-pack.md) into your bot to run an 8-question personalization interview that auto-configures your goals and starter Kitchen Picks.
+- **Google Health + Pixel Watch:** Zero-effort passive sensor capture (sleep stages, steps, AZM, RHR, HRV, exercises) and permanent nutrition/weight storage (including `DIETARY_FIBER` and `SUGAR`).
+- **Self-hosted on `pi-server`:** Zero-dependency Python 3.12 + SQLite + Docker, Streamable HTTP MCP server (16 tools), automated daily scheduling + Bearer-authenticated webhooks, Kitchen Picks (`/`), and Health Dashboard (`/dashboard`) behind **Tailscale**.
+
+Project overview & privacy policy: [k4je.github.io/fitstack](https://k4je.github.io/fitstack/)
 
 ---
 
