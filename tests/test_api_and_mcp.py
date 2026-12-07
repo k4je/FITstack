@@ -249,6 +249,26 @@ class ApiMcpWebIntegrationTests(unittest.TestCase):
         self.assertEqual(ss, 201)
         self.assertEqual(json.loads(bs)["meal"]["sync_status"], "skipped")
 
+        # Backfilling with already_synced=True stores as synced without pushing to Google Health
+        sh, bh = self._req(
+            "POST",
+            "/api/meals",
+            body={
+                "date": "2026-12-01",
+                "time": "12:00",
+                "name": "Historical lunch",
+                "calories": 500,
+                "protein_g": 45,
+                "fat_g": 15,
+                "carbs_g": 40,
+                "fiber_g": 8,
+                "already_synced": True,
+                "idempotency_key": "uuid-hist-1",
+            },
+        )
+        self.assertEqual(sh, 201)
+        self.assertEqual(json.loads(bh)["meal"]["sync_status"], "synced")
+
         # Edit before sync succeeds
         sp, bp = self._req("PATCH", f"/api/meals/{meal_id}", body={"calories": 160, "fiber_g": 2})
         self.assertEqual(sp, 200)

@@ -132,6 +132,8 @@ class FitStackService:
 
         # Respect explicit skip_google_health flag (default False — log everything including creatine).
         skip_gh = bool(payload.get("skip_google_health", False))
+        already_synced = bool(payload.get("already_synced", False))
+        sync_status = "synced" if already_synced else ("skipped" if skip_gh else "pending")
 
         local_dt = datetime.combine(
             date.fromisoformat(day_str),
@@ -156,6 +158,7 @@ class FitStackService:
                 "meal_type": str(meal_type).upper(),
                 "notes": str(payload.get("notes") or "").strip(),
                 "skip_google_health": skip_gh,
+                "sync_status": sync_status,
             }
         )
         totals = self.get_daily_totals(day_str)
@@ -307,6 +310,7 @@ class FitStackService:
         time_str = _validate_time(payload.get("time"), default="09:00")
         grams = round(lbs_to_grams(lbs), 2)
 
+        already_synced = bool(payload.get("already_synced", False))
         weight, created = self.db.insert_weight(
             {
                 "id": payload.get("id"),
@@ -316,10 +320,11 @@ class FitStackService:
                 "lbs": lbs,
                 "grams": grams,
                 "notes": str(payload.get("notes") or "").strip(),
+                "sync_status": "synced" if already_synced else "pending",
             }
         )
 
-        sync_now = payload.get("sync_google", True)
+        sync_now = payload.get("sync_google", not already_synced)
         if sync_now and weight["sync_status"] == "pending" and self.google.is_configured():
             local_dt = datetime.combine(
                 date.fromisoformat(day_str),

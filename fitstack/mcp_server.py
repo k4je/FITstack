@@ -36,6 +36,11 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 },
                 "notes": {"type": "string"},
                 "skip_google_health": {"type": "boolean", "default": False},
+                "already_synced": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "Set true when backfilling historical meals already present in Google Health so FITstack never re-pushes them.",
+                },
                 "idempotency_key": {"type": "string", "description": "Unique client UUID"},
             },
             "required": ["name", "calories", "protein_g", "fat_g", "carbs_g"],
@@ -93,6 +98,11 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 "time": {"type": "string", "description": "HH:MM"},
                 "lbs": {"type": "number"},
                 "notes": {"type": "string"},
+                "already_synced": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "Set true when backfilling historical weigh-ins already in Google Health.",
+                },
                 "idempotency_key": {"type": "string"},
             },
             "required": ["lbs"],
