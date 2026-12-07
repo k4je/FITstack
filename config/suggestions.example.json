@@ -1,0 +1,101 @@
+{
+  "title": "Kitchen Picks",
+  "practice_dates": [
+    "2026-01-06",
+    "2026-01-08",
+    "2026-01-13"
+  ],
+  "food_quality": {
+    "exempt_keywords": [
+      "hash brown",
+      "diet coke"
+    ],
+    "ding_item_keywords": [
+      "fruit snack",
+      "candy",
+      "muffin",
+      "cookie",
+      "pastry",
+      "cake",
+      "ice cream",
+      "fried"
+    ],
+    "ding_ingredients": {
+      "ranch": {
+        "kcal_per": 70,
+        "unit": "tbsp",
+        "default_qty": 2
+      },
+      "sour cream": {
+        "kcal_per": 30,
+        "unit": "tbsp",
+        "default_qty": 2
+      }
+    }
+  },
+  "actions": [
+    {
+      "do": "Add a fiber source at lunch (beans, berries, or vegetables).",
+      "why": "Daily fiber target is 30 g or more.",
+      "date_added": "2026-01-01"
+    },
+    {
+      "do": "On practice days, have quick carbs about an hour before practice, then protein after.",
+      "why": "Fuel the session; keep the usual protein snack for afterwards.",
+      "date_added": "2026-01-01"
+    },
+    {
+      "do": "Pack portable snacks the night before a meet-travel day.",
+      "why": "Avoid last-minute convenience food on the road.",
+      "date_added": "2026-01-02"
+    }
+  ],
+  "keep_stocked": {
+    "protein": [
+      "eggs",
+      "Greek yogurt",
+      "cottage cheese",
+      "canned tuna",
+      "whey"
+    ],
+    "produce": [
+      "berries",
+      "spinach",
+      "broccoli",
+      "apples"
+    ],
+    "pantry": [
+      "canned beans",
+      "rice",
+      "oats",
+      "olive oil",
+      "nuts"
+    ]
+  },
+  "snacks": {
+    "items": [
+      "Greek yogurt and berries",
+      "cottage cheese",
+      "apple and almonds"
+    ]
+  },
+  "dinner_ideas": {
+    "items": [
+      {
+        "name": "Sheet-pan chicken and vegetables",
+        "notes": "Use a gluten-free seasoning mix.",
+        "flag": "Make again"
+      },
+      {
+        "name": "Bean chili with a side salad",
+        "notes": "High fiber; starch portion optional."
+      }
+    ]
+  },
+  "swaps": {
+    "items": [
+      "Swap a sugary drink for sparkling water at dinner.",
+      "Add beans or vegetables instead of an extra starch."
+    ]
+  }
+}

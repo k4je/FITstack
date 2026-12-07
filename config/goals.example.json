@@ -1,0 +1,37 @@
+{
+  "sleep_target_min": 420,
+  "weeknight_bed_cutoff": "22:00",
+  "weeknight_late_bed": "23:00",
+  "weekend_wake_grace_min": 60,
+  "movie_night_weekdays": [4, 5],
+  "baseline_steps": 6174,
+  "baseline_azm": 36,
+  "protein_target_g": 140,
+  "fiber_target_g": 30,
+  "calorie_low_kcal": 1500,
+  "calorie_high_kcal": 2600,
+  "food_quality": {
+    "exempt_keywords": ["hash brown", "diet coke"],
+    "ding_item_keywords": [
+      "fruit snack",
+      "candy",
+      "muffin",
+      "cookie",
+      "pastry",
+      "cake",
+      "ice cream",
+      "fried"
+    ],
+    "ding_ingredients": {
+      "ranch": { "kcal_per": 70, "unit": "tbsp", "default_qty": 2 },
+      "sour cream": { "kcal_per": 30, "unit": "tbsp", "default_qty": 2 }
+    }
+  },
+  "coaching_commitments": [
+    "Daily black coffee pot (~10 kcal) is assumed finished by 10:00 AM unless already logged.",
+    "Creatine 5 g daily is logged and tracked (including in Google Health).",
+    "Sunday-morning weigh-ins only.",
+    "Morning check-ins are data and score only (no pep talk).",
+    "Household meals are gluten-free."
+  ]
+}

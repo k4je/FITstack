@@ -1,0 +1,13 @@
+services:
+  fitstack:
+    build: .
+    container_name: fitstack
+    restart: unless-stopped
+    env_file:
+      - .env
+    ports:
+      - "${FITSTACK_PORT:-8090}:8090"
+    volumes:
+      - ./data:/data
+    environment:
+      - TZ=${FITSTACK_TIMEZONE:-America/New_York}

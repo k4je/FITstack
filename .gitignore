@@ -1,0 +1,35 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+.coverage
+
+# Runtime secrets and personal health data (NEVER commit)
+.env
+.env.*
+!.env.example
+tokens.json
+tokens.bak.json
+client_id.txt
+drive_file_id.txt
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+data/
+backups/
+meals.csv
+weight.csv
+workouts/log.csv
+kitchen/suggestions.json
+kitchen/index.html
+
+# OS / Editor
+.DS_Store
+.vscode/
+.idea/
