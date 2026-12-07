@@ -11,3 +11,8 @@ services:
       - ./data:/data
     environment:
       - TZ=${FITSTACK_TIMEZONE:-America/New_York}
+      - FITSTACK_DATA_DIR=/data
+      - FITSTACK_DB_PATH=/data/fitstack.db
+      - FITSTACK_BACKUP_DIR=/data/backups
+      - FITSTACK_TOKENS_PATH=/data/tokens.json
+      - FITSTACK_CLIENT_ID_PATH=/data/client_id.txt
