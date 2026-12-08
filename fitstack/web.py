@@ -6,11 +6,13 @@
 from __future__ import annotations
 
 import html
+import math
 import re
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
 
-from fitstack.grading import format_grade_strip, format_sleep
+from fitstack.grading import format_grade_strip, format_sleep, parse_local_dt
 from fitstack.service import FitStackService
 
 
@@ -849,39 +851,144 @@ def _avg(values: list[float | int | None]) -> float | None:
     return (sum(clean) / len(clean)) if clean else None
 
 
+def _stdev(values: list[float | int | None]) -> float | None:
+    clean = [float(v) for v in values if v is not None]
+    if len(clean) < 3:
+        return None
+    mean = sum(clean) / len(clean)
+    var = sum((v - mean) ** 2 for v in clean) / len(clean)
+    return math.sqrt(var)
+
+
+def _latest(values: list[float | int | None]) -> float | None:
+    for v in reversed(values):
+        if v is not None:
+            return float(v)
+    return None
+
+
+def _fmt_tick(val: float, unit: str = "") -> str:
+    u = unit.strip()
+    if u in ("steps", "kcal") and abs(val) >= 1000:
+        k = val / 1000.0
+        return f"{k:.0f}k" if abs(k - round(k)) < 0.08 else f"{k:.1f}k"
+    if u == "h":
+        return f"{val:.0f}h" if abs(val - round(val)) < 0.08 else f"{val:.1f}h"
+    if abs(val - round(val)) < 0.05:
+        return f"{int(round(val))}"
+    return f"{val:.1f}"
+
+
+def _parse_hhmm_time(raw: str | None, default: time) -> time:
+    try:
+        parts = str(raw or "").strip().split(":")
+        return time(int(parts[0]), int(parts[1]))
+    except (ValueError, IndexError):
+        return default
+
+
+def _format_clock_12h(minutes_since_noon: float) -> str:
+    total_min = int(round((12 * 60 + minutes_since_noon) % (24 * 60)))
+    hh, mm = divmod(total_min, 60)
+    ampm = "AM" if hh < 12 else "PM"
+    h12 = hh % 12 or 12
+    return f"{h12}:{mm:02d} {ampm}"
+
+
+def _analyze_bedtimes(
+    series: list[dict[str, Any]],
+    tz: ZoneInfo,
+    goals: dict[str, Any],
+) -> tuple[str | None, list[str | None], list[bool]]:
+    """Return (avg_bedtime_label, per_row_bed_label, per_row_late_weeknight_flag)."""
+    cutoff_t = _parse_hhmm_time(goals.get("weeknight_bed_cutoff"), time(22, 0))
+    movie_days = set(int(x) for x in (goals.get("movie_night_weekdays") or [4, 5]))
+    mins_since_noon: list[float] = []
+    labels: list[str | None] = []
+    late_flags: list[bool] = []
+
+    for row in series:
+        dt = parse_local_dt(row.get("sleep_start"), tz)
+        if dt is None:
+            labels.append(None)
+            late_flags.append(False)
+            continue
+        # Shift by -12h so 9:30 PM -> 570 and 12:30 AM -> 750 (averages cleanly across midnight)
+        msn = ((dt.hour - 12) % 24) * 60 + dt.minute
+        mins_since_noon.append(float(msn))
+        labels.append(_format_clock_12h(msn))
+
+        try:
+            night_d = date.fromisoformat(str(row["date"]))
+        except ValueError:
+            late_flags.append(False)
+            continue
+        is_weeknight = night_d.weekday() not in movie_days
+        cutoff_dt = datetime.combine(night_d, cutoff_t, tzinfo=tz)
+        late_flags.append(bool(is_weeknight and dt >= cutoff_dt))
+
+    avg_label = _format_clock_12h(_avg(mins_since_noon)) if mins_since_noon else None
+    return avg_label, labels, late_flags
+
+
 def _svg_bar_chart(
     points: list[tuple[str, float | None]],
     *,
+    chart_id: str = "",
     target: float | None = None,
+    band: tuple[float, float] | None = None,
+    overlay_points: list[tuple[str, float | None]] | None = None,
+    overlay_color: str = "#94a3b8",
     color: str = "#38bdf8",
+    below_color: str = "#64748b",
+    bar_colors: list[str | None] | None = None,
+    tooltips: list[str | None] | None = None,
     unit: str = "",
     max_floor: float = 10.0,
 ) -> str:
-    w, h = 420, 120
-    pad_l, pad_r, pad_t, pad_b = 8, 8, 12, 18
+    w, h = 440, 148
+    pad_l, pad_r, pad_t, pad_b = 38, 10, 14, 20
     plot_w = w - pad_l - pad_r
     plot_h = h - pad_t - pad_b
-    vals = [v for _, v in points if v is not None]
-    max_val = max([max_floor, target or 0.0] + vals) * 1.12
+
+    vals = [float(v) for _, v in points if v is not None]
+    ov_vals = [float(v) for _, v in (overlay_points or []) if v is not None]
+    band_hi = band[1] if band else 0.0
+    max_val = max([max_floor, target or 0.0, band_hi] + vals + ov_vals) * 1.12
     n = max(1, len(points))
     step = plot_w / n
     bar_w = max(3.0, min(18.0, step * 0.68))
 
-    rects = []
-    for i, (label, val) in enumerate(points):
-        x = pad_l + i * step + (step - bar_w) / 2
-        if val is None or val <= 0:
-            rects.append(
-                f'<rect x="{x:.1f}" y="{pad_t + plot_h - 2:.1f}" width="{bar_w:.1f}" height="2" rx="1" fill="#263240">'
-                f"<title>{esc(label)}: no data</title></rect>"
-            )
-            continue
-        bh = max(2.0, (val / max_val) * plot_h)
-        y = pad_t + plot_h - bh
-        fill = color if (target is None or val >= target) else "#64748b"
-        rects.append(
-            f'<rect x="{x:.1f}" y="{y:.1f}" width="{bar_w:.1f}" height="{bh:.1f}" rx="2" fill="{fill}">'
-            f"<title>{esc(label)}: {val:,.1f}{esc(unit)}</title></rect>"
+    # Horizontal gridlines & Y-axis ticks (0, mid, top)
+    grid_parts: list[str] = []
+    for frac in (0.0, 0.5, 1.0):
+        gv = max_val * frac
+        gy = pad_t + plot_h - frac * plot_h
+        stroke = "#2b3a4d" if frac == 0.0 else "#223041"
+        dash = "" if frac == 0.0 else ' stroke-dasharray="2 3"'
+        grid_parts.append(
+            f'<line x1="{pad_l}" y1="{gy:.1f}" x2="{w - pad_r}" y2="{gy:.1f}" '
+            f'stroke="{stroke}" stroke-width="1"{dash} />'
+        )
+        grid_parts.append(
+            f'<text x="{pad_l - 5}" y="{gy + 3:.1f}" text-anchor="end" '
+            f'fill="#7c8ea6" font-size="9.5">{esc(_fmt_tick(gv, unit))}</text>'
+        )
+
+    # Optional target range band (e.g., Calories 1500–2600)
+    band_svg = ""
+    if band is not None and max_val > 0:
+        b_lo, b_hi = band
+        y_hi = pad_t + plot_h - min(1.0, b_hi / max_val) * plot_h
+        y_lo = pad_t + plot_h - min(1.0, b_lo / max_val) * plot_h
+        bh_band = max(1.0, y_lo - y_hi)
+        band_svg = (
+            f'<rect x="{pad_l}" y="{y_hi:.1f}" width="{plot_w:.1f}" height="{bh_band:.1f}" '
+            f'fill="#34d399" opacity="0.10" />'
+            f'<line x1="{pad_l}" y1="{y_hi:.1f}" x2="{w - pad_r}" y2="{y_hi:.1f}" '
+            f'stroke="#34d399" stroke-dasharray="3 3" stroke-width="1" opacity="0.55" />'
+            f'<line x1="{pad_l}" y1="{y_lo:.1f}" x2="{w - pad_r}" y2="{y_lo:.1f}" '
+            f'stroke="#34d399" stroke-dasharray="3 3" stroke-width="1" opacity="0.55" />'
         )
 
     target_line = ""
@@ -889,16 +996,76 @@ def _svg_bar_chart(
         ty = pad_t + plot_h - (target / max_val) * plot_h
         target_line = (
             f'<line x1="{pad_l}" y1="{ty:.1f}" x2="{w - pad_r}" y2="{ty:.1f}" '
-            f'stroke="#f59e0b" stroke-dasharray="4 3" stroke-width="1.2" opacity="0.85" />'
+            f'stroke="#f59e0b" stroke-dasharray="4 3" stroke-width="1.25" opacity="0.88" />'
         )
 
-    first_lbl = points[0][0][5:] if points else ""
-    last_lbl = points[-1][0][5:] if points else ""
+    rects: list[str] = []
+    hits: list[str] = []
+    for i, (label, val) in enumerate(points):
+        col_x = pad_l + i * step
+        x = col_x + (step - bar_w) / 2
+        custom_tip = tooltips[i] if (tooltips and i < len(tooltips)) else None
+        if val is None or val <= 0:
+            tip = custom_tip or f"{label[5:]} · no data"
+            rects.append(
+                f'<rect x="{x:.1f}" y="{pad_t + plot_h - 2:.1f}" width="{bar_w:.1f}" height="2" rx="1" fill="#263240">'
+                f"<title>{esc(tip)}</title></rect>"
+            )
+        else:
+            bh = max(2.0, (val / max_val) * plot_h)
+            y = pad_t + plot_h - bh
+            override = bar_colors[i] if (bar_colors and i < len(bar_colors)) else None
+            if override:
+                fill = override
+            elif band is not None:
+                fill = color if (band[0] <= val <= band[1]) else "#f59e0b"
+            else:
+                fill = color if (target is None or val >= target) else below_color
+            tip = custom_tip or f"{label[5:]} · {val:,.1f}{unit}"
+            rects.append(
+                f'<rect class="bar-el" x="{x:.1f}" y="{y:.1f}" width="{bar_w:.1f}" height="{bh:.1f}" rx="2" fill="{fill}">'
+                f"<title>{esc(tip)}</title></rect>"
+            )
+        if chart_id:
+            hits.append(
+                f'<rect class="chart-hit" x="{col_x:.1f}" y="{pad_t}" width="{step:.1f}" height="{plot_h}" '
+                f'fill="transparent" data-chart="{esc(chart_id)}" data-tip="{esc(tip)}">'
+                f"<title>{esc(tip)}</title></rect>"
+            )
+
+    overlay_svg = ""
+    if overlay_points and max_val > 0:
+        ov_coords: list[str] = []
+        for i, (_, ov_val) in enumerate(overlay_points):
+            if ov_val is None or ov_val <= 0:
+                continue
+            cx = pad_l + i * step + step / 2
+            cy = pad_t + plot_h - min(1.0, float(ov_val) / max_val) * plot_h
+            ov_coords.append(f"{cx:.1f},{cy:.1f}")
+        if len(ov_coords) >= 2:
+            overlay_svg = (
+                f'<polyline fill="none" stroke="{overlay_color}" stroke-width="1.6" '
+                f'stroke-dasharray="4 3" opacity="0.8" points="{" ".join(ov_coords)}" />'
+            )
+
+    x_ticks: list[str] = []
+    if points:
+        x_ticks.append(
+            f'<text x="{pad_l}" y="{h - 4}" fill="#8b9ab0" font-size="9.5">{esc(points[0][0][5:])}</text>'
+        )
+        if len(points) >= 6:
+            mid_idx = len(points) // 2
+            mid_x = pad_l + mid_idx * step + step / 2
+            x_ticks.append(
+                f'<text x="{mid_x:.1f}" y="{h - 4}" text-anchor="middle" fill="#8b9ab0" font-size="9.5">{esc(points[mid_idx][0][5:])}</text>'
+            )
+        x_ticks.append(
+            f'<text x="{w - pad_r}" y="{h - 4}" text-anchor="end" fill="#8b9ab0" font-size="9.5">{esc(points[-1][0][5:])}</text>'
+        )
+
     return (
         f'<svg viewBox="0 0 {w} {h}" class="chart-svg" role="img">'
-        f"{target_line}{''.join(rects)}"
-        f'<text x="{pad_l}" y="{h - 3}" fill="#8b9ab0" font-size="10">{esc(first_lbl)}</text>'
-        f'<text x="{w - pad_r}" y="{h - 3}" text-anchor="end" fill="#8b9ab0" font-size="10">{esc(last_lbl)}</text>'
+        f"{''.join(grid_parts)}{band_svg}{target_line}{''.join(rects)}{overlay_svg}{''.join(hits)}{''.join(x_ticks)}"
         "</svg>"
     )
 
@@ -906,47 +1073,167 @@ def _svg_bar_chart(
 def _svg_line_chart(
     points: list[tuple[str, float | None]],
     *,
+    chart_id: str = "",
     color: str = "#34d399",
     unit: str = "",
+    show_baseline: bool = True,
+    higher_is_better: bool | None = None,
+    label_all_points: bool = False,
+    precision: int = 0,
+    tooltips: list[str | None] | None = None,
 ) -> str:
-    w, h = 420, 120
-    pad_l, pad_r, pad_t, pad_b = 10, 10, 14, 18
+    w, h = 440, 152
+    pad_l, pad_r, pad_t, pad_b = 38, 26, 18, 20
     plot_w = w - pad_l - pad_r
     plot_h = h - pad_t - pad_b
     indexed = [(i, lbl, float(v)) for i, (lbl, v) in enumerate(points) if v is not None]
     if not indexed:
         return '<div class="empty-chart">No watch or log data in this window yet.</div>'
+
     vals = [v for _, _, v in indexed]
+    mean = sum(vals) / len(vals)
+    sd = math.sqrt(sum((v - mean) ** 2 for v in vals) / len(vals)) if len(vals) >= 3 else None
+
     lo = min(vals)
     hi = max(vals)
-    span = (hi - lo) if hi > lo else max(1.0, hi * 0.1)
-    lo -= span * 0.15
-    hi += span * 0.15
+    if show_baseline and sd is not None:
+        lo = min(lo, mean - sd)
+        hi = max(hi, mean + sd)
+    span = (hi - lo) if hi > lo else max(2.0, abs(hi) * 0.1)
+    lo -= span * 0.18
+    hi += span * 0.18
+    if lo < 0 and min(vals) >= 0:
+        lo = 0.0
     n = max(1, len(points) - 1)
 
-    coords = []
-    dots = []
-    for idx, lbl, val in indexed:
-        x = pad_l + (idx / n) * plot_w if len(points) > 1 else pad_l + plot_w / 2
-        y = pad_t + plot_h - ((val - lo) / (hi - lo)) * plot_h
-        coords.append(f"{x:.1f},{y:.1f}")
-        dots.append(
-            f'<circle cx="{x:.1f}" cy="{y:.1f}" r="3.2" fill="{color}">'
-            f"<title>{esc(lbl)}: {val:.1f}{esc(unit)}</title></circle>"
+    def _y(v: float) -> float:
+        return pad_t + plot_h - ((v - lo) / (hi - lo)) * plot_h
+
+    # Y-axis horizontal gridlines & labels (low, mid, high)
+    grid_parts: list[str] = []
+    for frac in (0.0, 0.5, 1.0):
+        gv = lo + frac * (hi - lo)
+        gy = pad_t + plot_h - frac * plot_h
+        stroke = "#2b3a4d" if frac == 0.0 else "#223041"
+        dash = "" if frac == 0.0 else ' stroke-dasharray="2 3"'
+        grid_parts.append(
+            f'<line x1="{pad_l}" y1="{gy:.1f}" x2="{w - pad_r}" y2="{gy:.1f}" '
+            f'stroke="{stroke}" stroke-width="1"{dash} />'
+        )
+        lbl_val = f"{gv:.{precision}f}" if precision > 0 else f"{int(round(gv))}"
+        grid_parts.append(
+            f'<text x="{pad_l - 5}" y="{gy + 3:.1f}" text-anchor="end" '
+            f'fill="#7c8ea6" font-size="9.5">{esc(lbl_val)}</text>'
         )
 
+    # Personal baseline band (avg ± 1 SD) + dashed average line
+    baseline_svg = ""
+    if show_baseline:
+        if sd is not None and sd > 0:
+            y_band_top = _y(min(hi, mean + sd))
+            y_band_bot = _y(max(lo, mean - sd))
+            band_h = max(1.0, y_band_bot - y_band_top)
+            baseline_svg += (
+                f'<rect x="{pad_l}" y="{y_band_top:.1f}" width="{plot_w:.1f}" height="{band_h:.1f}" '
+                f'fill="{color}" opacity="0.11" />'
+            )
+        y_avg = _y(mean)
+        avg_txt = f"avg {mean:.{precision}f}"
+        baseline_svg += (
+            f'<line x1="{pad_l}" y1="{y_avg:.1f}" x2="{w - pad_r}" y2="{y_avg:.1f}" '
+            f'stroke="#f59e0b" stroke-dasharray="4 3" stroke-width="1.25" opacity="0.85" />'
+            f'<text x="{pad_l + 4}" y="{max(pad_t + 8, y_avg - 3.5):.1f}" text-anchor="start" '
+            f'fill="#f59e0b" font-size="9" opacity="0.92">{esc(avg_txt)}</text>'
+        )
+
+    coords: list[str] = []
+    dots: list[str] = []
+    labels_svg: list[str] = []
+    hits: list[str] = []
+    last_pos = len(indexed) - 1
+    thresh = max(sd or 0.0, 2.0 if unit.strip() == "ms" else 1.5)
+
+    for pos, (idx, lbl, val) in enumerate(indexed):
+        x = pad_l + (idx / n) * plot_w if len(points) > 1 else pad_l + plot_w / 2
+        y = _y(val)
+        coords.append(f"{x:.1f},{y:.1f}")
+
+        dot_fill = color
+        status_txt = ""
+        if higher_is_better is True and len(indexed) >= 3:
+            if val >= mean + 0.5 * thresh:
+                dot_fill = "#34d399"
+                status_txt = " · recovered"
+            elif val <= mean - thresh:
+                dot_fill = "#f59e0b"
+                status_txt = " · below normal"
+            else:
+                dot_fill = color
+        elif higher_is_better is False and len(indexed) >= 3:
+            if val <= mean - 0.5 * thresh:
+                dot_fill = "#34d399"
+                status_txt = " · well recovered"
+            elif val >= mean + thresh:
+                dot_fill = "#ef4444"
+                status_txt = " · elevated"
+            else:
+                dot_fill = color
+
+        delta = val - mean
+        delta_txt = (
+            f" ({delta:+.{precision}f} vs avg)"
+            if show_baseline and len(indexed) >= 2
+            else ""
+        )
+        val_txt = f"{val:.{precision}f}"
+        custom_tip = tooltips[idx] if (tooltips and idx < len(tooltips)) else None
+        tip = custom_tip or f"{lbl[5:]} · {val_txt}{unit}{delta_txt}{status_txt}"
+
+        if pos == last_pos:
+            dots.append(
+                f'<circle cx="{x:.1f}" cy="{y:.1f}" r="6.2" fill="{dot_fill}" opacity="0.22" />'
+            )
+        dots.append(
+            f'<circle cx="{x:.1f}" cy="{y:.1f}" r="3.4" fill="{dot_fill}" stroke="#0d131a" stroke-width="0.9">'
+            f"<title>{esc(tip)}</title></circle>"
+        )
+
+        # Print direct value labels for Weight (<=12 points) or the latest point on HRV/RHR
+        if (label_all_points and len(indexed) <= 12) or pos == last_pos:
+            lbl_y = y - 7.5 if y > pad_t + 16 else y + 13.5
+            anchor = "end" if x > w - pad_r - 18 else ("start" if x < pad_l + 14 else "middle")
+            labels_svg.append(
+                f'<text x="{x:.1f}" y="{lbl_y:.1f}" text-anchor="{anchor}" '
+                f'fill="#e8eef5" font-size="9.5" font-weight="600">{esc(val_txt)}</text>'
+            )
+
+        if chart_id:
+            hits.append(
+                f'<circle class="chart-hit" cx="{x:.1f}" cy="{y:.1f}" r="11" fill="transparent" '
+                f'data-chart="{esc(chart_id)}" data-tip="{esc(tip)}">'
+                f"<title>{esc(tip)}</title></circle>"
+            )
+
     poly = (
-        f'<polyline fill="none" stroke="{color}" stroke-width="2" points="{" ".join(coords)}" />'
+        f'<polyline fill="none" stroke="{color}" stroke-width="2" stroke-linejoin="round" '
+        f'stroke-linecap="round" opacity="0.9" points="{" ".join(coords)}" />'
         if len(coords) >= 2
         else ""
     )
-    first_lbl = indexed[0][1][5:]
-    last_lbl = indexed[-1][1][5:]
+
+    x_ticks: list[str] = [
+        f'<text x="{pad_l}" y="{h - 4}" fill="#8b9ab0" font-size="9.5">{esc(indexed[0][1][5:])}</text>',
+        f'<text x="{w - pad_r}" y="{h - 4}" text-anchor="end" fill="#8b9ab0" font-size="9.5">{esc(indexed[-1][1][5:])}</text>',
+    ]
+    if len(points) >= 6:
+        mid_lbl = points[len(points) // 2][0][5:]
+        x_ticks.append(
+            f'<text x="{pad_l + plot_w / 2:.1f}" y="{h - 4}" text-anchor="middle" fill="#8b9ab0" font-size="9.5">{esc(mid_lbl)}</text>'
+        )
+
     return (
         f'<svg viewBox="0 0 {w} {h}" class="chart-svg" role="img">'
-        f"{poly}{''.join(dots)}"
-        f'<text x="{pad_l}" y="{h - 3}" fill="#8b9ab0" font-size="10">{esc(first_lbl)}</text>'
-        f'<text x="{w - pad_r}" y="{h - 3}" text-anchor="end" fill="#8b9ab0" font-size="10">{esc(last_lbl)}</text>'
+        f"{''.join(grid_parts)}{baseline_svg}{poly}{''.join(dots)}{''.join(labels_svg)}{''.join(hits)}{''.join(x_ticks)}"
         "</svg>"
     )
 
@@ -965,12 +1252,32 @@ def _progress_bar(label: str, current: float, target: float, unit: str, color: s
       </div>"""
 
 
+def _render_meal_rows(items: list[dict[str, Any]], empty_msg: str) -> str:
+    rows: list[str] = []
+    for m in items:
+        sync_badge = f'<span class="badge badge-{esc(m["sync_status"])}">{esc(m["sync_status"])}</span>'
+        rows.append(
+            "<tr>"
+            f'<td class="mono">{esc(m["time"])}</td>'
+            f"<td>{esc(m['name'])}</td>"
+            f'<td class="mono num">{m["calories"]:.0f}</td>'
+            f'<td class="mono num">{m["protein_g"]:.0f}g</td>'
+            f'<td class="mono num">{m["fiber_g"]:.0f}g</td>'
+            f'<td class="mono num">{m["net_carbs_g"]:.0f}g</td>'
+            f"<td>{sync_badge}</td>"
+            "</tr>"
+        )
+    return "\n".join(rows) if rows else f'<tr><td colspan="7" class="muted">{esc(empty_msg)}</td></tr>'
+
+
 def render_dashboard(service: FitStackService, *, days: int = 30) -> str:
     days = max(7, min(180, int(days)))
     data = service.get_dashboard_data(days=days)
     series = data["series"]
     goals = data["goals"]
     today_totals = data["today_totals"]
+    yesterday_totals = data.get("yesterday_totals") or {"date": "", "calories": 0.0, "items": []}
+    sync_sched = data.get("sync_schedule") or {}
     yg = data["yesterday_grade"]
     weights = data["weights"]
     workouts = data["recent_workouts"]
@@ -979,8 +1286,18 @@ def render_dashboard(service: FitStackService, *, days: int = 30) -> str:
     avg_sleep = _avg([r["sleep_min"] for r in series])
     avg_protein = _avg([r["protein_g"] for r in series])
     avg_fiber = _avg([r["fiber_g"] for r in series])
+    avg_cals = _avg([r["calories_in"] for r in series])
     avg_rhr = _avg([r["resting_hr"] for r in series])
     avg_hrv = _avg([r["hrv_ms"] for r in series])
+    latest_rhr = _latest([r["resting_hr"] for r in series])
+    latest_hrv = _latest([r["hrv_ms"] for r in series])
+
+    steps_hit_days = sum(
+        1 for r in series if r["steps"] is not None and float(r["steps"]) >= float(goals["baseline_steps"])
+    )
+    steps_tracked_days = sum(1 for r in series if r["steps"] is not None)
+
+    avg_bed_lbl, bed_labels, late_bed_flags = _analyze_bedtimes(series, service.settings.tz, goals)
 
     creatine_days = sum(1 for r in series if r.get("creatine_logged"))
     logged_meal_days = sum(1 for r in series if r.get("calories_in") is not None)
@@ -993,6 +1310,16 @@ def render_dashboard(service: FitStackService, *, days: int = 30) -> str:
     weight_delta_txt = (
         f"{weight_delta:+.1f} lb vs start" if weight_delta is not None else "Sunday weigh-ins"
     )
+
+    # Recovery KPI (latest + delta vs window average)
+    rec_val_rhr = f"{latest_rhr:.0f}" if latest_rhr is not None else "—"
+    rec_val_hrv = f"{latest_hrv:.0f}" if latest_hrv is not None else "—"
+    rec_sub_parts: list[str] = []
+    if latest_rhr is not None and avg_rhr is not None:
+        rec_sub_parts.append(f"RHR {latest_rhr - avg_rhr:+.0f} vs {avg_rhr:.0f}")
+    if latest_hrv is not None and avg_hrv is not None:
+        rec_sub_parts.append(f"HRV {latest_hrv - avg_hrv:+.0f} vs {avg_hrv:.0f}")
+    rec_sub = " · ".join(rec_sub_parts) if rec_sub_parts else "bpm / ms vs baseline"
 
     pills = []
     for opt in (7, 14, 30, 90):
@@ -1018,25 +1345,16 @@ def render_dashboard(service: FitStackService, *, days: int = 30) -> str:
             "</div>"
         )
 
-    today_meal_rows = []
-    for m in today_totals["items"]:
-        sync_badge = f'<span class="badge badge-{esc(m["sync_status"])}">{esc(m["sync_status"])}</span>'
-        today_meal_rows.append(
-            "<tr>"
-            f'<td class="mono">{esc(m["time"])}</td>'
-            f"<td>{esc(m['name'])}</td>"
-            f'<td class="mono num">{m["calories"]:.0f}</td>'
-            f'<td class="mono num">{m["protein_g"]:.0f}g</td>'
-            f'<td class="mono num">{m["fiber_g"]:.0f}g</td>'
-            f'<td class="mono num">{m["net_carbs_g"]:.0f}g</td>'
-            f"<td>{sync_badge}</td>"
-            "</tr>"
-        )
-    meals_table_body = (
-        "\n".join(today_meal_rows)
-        if today_meal_rows
-        else '<tr><td colspan="7" class="muted">No meals logged today yet. Snap a photo in Grok Bot!</td></tr>'
+    today_meals_body = _render_meal_rows(
+        today_totals["items"], "No meals logged today yet. Snap a photo in Grok Bot!"
     )
+    yesterday_meals_body = _render_meal_rows(
+        yesterday_totals["items"], "No meals logged yesterday."
+    )
+    if sync_sched.get("scheduler_enabled"):
+        sync_note = f"Daily Google Health sync: {sync_sched.get('morning_check_time', '07:15')} ET"
+    else:
+        sync_note = "Manual sync mode (scheduler disabled)"
 
     workout_rows = []
     for w in workouts[:20]:
@@ -1057,37 +1375,191 @@ def render_dashboard(service: FitStackService, *, days: int = 30) -> str:
         else '<tr><td colspan="7" class="muted">No lift sets logged yet.</td></tr>'
     )
 
-    steps_chart = _svg_bar_chart(
-        [(r["date"], r["steps"]) for r in series],
-        target=float(goals["baseline_steps"]),
-        color="#38bdf8",
-        unit=" steps",
-        max_floor=8000,
+    # Rich tooltips & bar colors for Sleep and Calories
+    sleep_tooltips: list[str | None] = []
+    sleep_bar_colors: list[str | None] = []
+    sleep_target_h = float(goals["sleep_target_min"]) / 60.0
+    for idx, r in enumerate(series):
+        smin = r.get("sleep_min")
+        if smin is None:
+            sleep_tooltips.append(f"{r['date'][5:]} · no sleep data")
+            sleep_bar_colors.append(None)
+            continue
+        parts = [f"{r['date'][5:]} · {format_sleep(smin)}"]
+        if bed_labels[idx]:
+            parts.append(f"Bed {bed_labels[idx]}")
+        if r.get("sleep_awake_min") is not None:
+            parts.append(f"Awake {int(r['sleep_awake_min'])}m")
+        if late_bed_flags[idx]:
+            parts.append("(late weeknight)")
+            sleep_bar_colors.append("#f59e0b")
+        else:
+            sleep_bar_colors.append("#a78bfa" if (smin / 60.0) >= sleep_target_h else "#64748b")
+        sleep_tooltips.append(" · ".join(parts))
+
+    cal_low = float(goals.get("calorie_low_kcal", 1500))
+    cal_high = float(goals.get("calorie_high_kcal", 2600))
+    cal_tooltips: list[str | None] = []
+    for r in series:
+        cin = r.get("calories_in")
+        cburn = r.get("calories_burned")
+        if cin is None:
+            tip = f"{r['date'][5:]} · no food logged"
+            if cburn is not None:
+                tip += f" · Burned {float(cburn):,.0f} kcal"
+            cal_tooltips.append(tip)
+        else:
+            tip = f"{r['date'][5:]} · In {float(cin):,.0f} kcal"
+            if cburn is not None:
+                diff = float(cin) - float(cburn)
+                tip += f" · Burned {float(cburn):,.0f} ({diff:+,.0f})"
+            cal_tooltips.append(tip)
+
+    steps_tooltips = [
+        f"{r['date'][5:]} · {int(round(r['steps'])):,} steps"
+        if r["steps"] is not None
+        else f"{r['date'][5:]} · no watch data"
+        for r in series
+    ]
+    protein_tooltips = [
+        f"{r['date'][5:]} · {r['protein_g']:.0f}g protein"
+        if r["protein_g"] is not None
+        else f"{r['date'][5:]} · no food logged"
+        for r in series
+    ]
+    fiber_tooltips = [
+        f"{r['date'][5:]} · {r['fiber_g']:.0f}g fiber"
+        if r["fiber_g"] is not None
+        else f"{r['date'][5:]} · no food logged"
+        for r in series
+    ]
+
+    hrv_chart = _svg_line_chart(
+        [(r["date"], r["hrv_ms"]) for r in series],
+        chart_id="hrv",
+        color="#2dd4bf",
+        unit=" ms",
+        show_baseline=True,
+        higher_is_better=True,
+        precision=0,
+    )
+    rhr_chart = _svg_line_chart(
+        [(r["date"], r["resting_hr"]) for r in series],
+        chart_id="rhr",
+        color="#fb7185",
+        unit=" bpm",
+        show_baseline=True,
+        higher_is_better=False,
+        precision=0,
     )
     sleep_chart = _svg_bar_chart(
         [(r["date"], round(r["sleep_min"] / 60.0, 2) if r["sleep_min"] is not None else None) for r in series],
-        target=float(goals["sleep_target_min"]) / 60.0,
+        chart_id="sleep",
+        target=sleep_target_h,
         color="#a78bfa",
+        bar_colors=sleep_bar_colors,
+        tooltips=sleep_tooltips,
         unit=" h",
         max_floor=8.5,
     )
+    steps_chart = _svg_bar_chart(
+        [(r["date"], r["steps"]) for r in series],
+        chart_id="steps",
+        target=float(goals["baseline_steps"]),
+        color="#38bdf8",
+        tooltips=steps_tooltips,
+        unit=" steps",
+        max_floor=8000,
+    )
+    calories_chart = _svg_bar_chart(
+        [(r["date"], r["calories_in"]) for r in series],
+        chart_id="calories",
+        band=(cal_low, cal_high),
+        overlay_points=[(r["date"], r["calories_burned"]) for r in series],
+        overlay_color="#94a3b8",
+        color="#38bdf8",
+        tooltips=cal_tooltips,
+        unit=" kcal",
+        max_floor=cal_high,
+    )
     protein_chart = _svg_bar_chart(
         [(r["date"], r["protein_g"]) for r in series],
+        chart_id="protein",
         target=float(goals["protein_target_g"]),
         color="#34d399",
+        tooltips=protein_tooltips,
         unit=" g",
         max_floor=160,
     )
     fiber_chart = _svg_bar_chart(
         [(r["date"], r["fiber_g"]) for r in series],
+        chart_id="fiber",
         target=float(goals["fiber_target_g"]),
         color="#4ade80",
+        tooltips=fiber_tooltips,
         unit=" g",
         max_floor=35,
     )
-    hrv_chart = _svg_line_chart([(r["date"], r["hrv_ms"]) for r in series], color="#2dd4bf", unit=" ms")
-    rhr_chart = _svg_line_chart([(r["date"], r["resting_hr"]) for r in series], color="#fb7185", unit=" bpm")
-    weight_chart = _svg_line_chart([(w["date"], w["lbs"]) for w in weights], color="#fbbf24", unit=" lb")
+    weight_chart = _svg_line_chart(
+        [(w["date"], w["lbs"]) for w in weights],
+        chart_id="weight",
+        color="#fbbf24",
+        unit=" lb",
+        show_baseline=False,
+        higher_is_better=None,
+        label_all_points=True,
+        precision=1,
+    )
+
+    hrv_default = (
+        f"Latest {latest_hrv:.0f} ms · Avg {avg_hrv:.0f} ms"
+        if latest_hrv is not None and avg_hrv is not None
+        else "No data yet"
+    )
+    rhr_default = (
+        f"Latest {latest_rhr:.0f} bpm · Avg {avg_rhr:.0f} bpm"
+        if latest_rhr is not None and avg_rhr is not None
+        else "No data yet"
+    )
+    sleep_default = (
+        f"Avg {format_sleep(avg_sleep)}" + (f" · Bed {avg_bed_lbl}" if avg_bed_lbl else "")
+        if avg_sleep is not None
+        else f"Target {sleep_target_h:.1f}h"
+    )
+    steps_default = (
+        f"Avg {int(round(avg_steps)):,} · Target {int(goals['baseline_steps']):,}"
+        if avg_steps is not None
+        else f"Target {int(goals['baseline_steps']):,}"
+    )
+    cals_default = (
+        f"Avg {avg_cals:,.0f} kcal · Zone {int(cal_low):,}–{int(cal_high):,}"
+        if avg_cals is not None
+        else f"Zone {int(cal_low):,}–{int(cal_high):,} kcal"
+    )
+    protein_default = (
+        f"Avg {avg_protein:.0f}g · Target {int(goals['protein_target_g'])}g"
+        if avg_protein is not None
+        else f"Target {int(goals['protein_target_g'])}g"
+    )
+    fiber_default = (
+        f"Avg {avg_fiber:.0f}g · Target {int(goals['fiber_target_g'])}g"
+        if avg_fiber is not None
+        else f"Target {int(goals['fiber_target_g'])}g"
+    )
+    weight_default = (
+        f"Latest {latest_weight:.1f} lb ({weight_delta_txt})"
+        if latest_weight is not None
+        else "Sunday weigh-ins"
+    )
+
+    cutoff_t = _parse_hhmm_time(goals.get("weeknight_bed_cutoff"), time(22, 0))
+    cutoff_lbl = _format_clock_12h(((cutoff_t.hour - 12) % 24) * 60 + cutoff_t.minute)
+    sleep_kpi_sub = f"Target {format_sleep(goals['sleep_target_min'])}" + (
+        f" · Avg bed {avg_bed_lbl}" if avg_bed_lbl else ""
+    )
+    steps_kpi_sub = f"Baseline {int(goals['baseline_steps']):,}" + (
+        f" · {steps_hit_days}/{steps_tracked_days}d hit" if steps_tracked_days else ""
+    )
 
     return f"""<!DOCTYPE html>
 <html lang="en">
@@ -1142,6 +1614,8 @@ def render_dashboard(service: FitStackService, *, days: int = 30) -> str:
       padding: 0.32rem 0.65rem;
       border-radius: 999px;
       font-size: 0.82rem;
+      cursor: pointer;
+      font-family: inherit;
     }}
     .pill.active, .pill:hover {{ color: var(--text); border-color: var(--accent); }}
     .banner {{
@@ -1159,7 +1633,7 @@ def render_dashboard(service: FitStackService, *, days: int = 30) -> str:
     .banner-strip {{ font-size: 0.95rem; font-weight: 500; }}
     .kpi-grid {{
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(165px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
       gap: 0.75rem;
       margin-bottom: 1rem;
     }}
@@ -1169,9 +1643,10 @@ def render_dashboard(service: FitStackService, *, days: int = 30) -> str:
       border-radius: 14px;
       padding: 0.95rem 1.05rem;
     }}
+    .card-gap {{ margin-bottom: 0.85rem; }}
     .kpi-label {{ font-size: 0.74rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }}
-    .kpi-val {{ font-size: 1.48rem; font-weight: 700; margin: 0.2rem 0 0.1rem; font-variant-numeric: tabular-nums; }}
-    .kpi-sub {{ font-size: 0.78rem; color: var(--muted); }}
+    .kpi-val {{ font-size: 1.42rem; font-weight: 700; margin: 0.2rem 0 0.12rem; font-variant-numeric: tabular-nums; }}
+    .kpi-sub {{ font-size: 0.76rem; color: var(--muted); }}
     .grid-2 {{
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(330px, 1fr));
@@ -1179,14 +1654,42 @@ def render_dashboard(service: FitStackService, *, days: int = 30) -> str:
       margin-bottom: 0.85rem;
     }}
     h2 {{
-      margin: 0 0 0.65rem;
-      font-size: 0.85rem;
+      margin: 0 0 0.55rem;
+      font-size: 0.83rem;
       text-transform: uppercase;
       letter-spacing: 0.07em;
       color: var(--muted);
       display: flex;
+      flex-wrap: wrap;
       justify-content: space-between;
+      align-items: baseline;
+      gap: 0.35rem 0.65rem;
+    }}
+    .chart-readout {{
+      font-size: 0.78rem;
+      text-transform: none;
+      letter-spacing: 0;
+      font-weight: 500;
+      color: var(--text);
+      font-variant-numeric: tabular-nums;
+    }}
+    .chart-readout.active-tip {{ color: var(--accent); }}
+    .chart-legend {{
+      margin: -0.25rem 0 0.45rem;
+      font-size: 0.73rem;
+      color: var(--muted);
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.3rem 0.75rem;
       align-items: center;
+    }}
+    .lg-dot {{
+      display: inline-block;
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      margin-right: 0.25rem;
+      vertical-align: middle;
     }}
     .mono {{ font-variant-numeric: tabular-nums; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }}
     .num {{ text-align: right; }}
@@ -1197,6 +1700,7 @@ def render_dashboard(service: FitStackService, *, days: int = 30) -> str:
     .prog-track {{ height: 8px; background: var(--card-2); border-radius: 999px; overflow: hidden; }}
     .prog-fill {{ height: 100%; border-radius: 999px; }}
     .chart-svg {{ width: 100%; height: auto; display: block; }}
+    .chart-hit {{ cursor: pointer; }}
     .empty-chart {{ color: var(--muted); font-size: 0.85rem; padding: 1.5rem 0; text-align: center; }}
     .grade-strip-grid {{ display: grid; grid-template-columns: repeat(auto-fill, minmax(74px, 1fr)); gap: 0.45rem; }}
     .gtile {{ border-radius: 10px; padding: 0.45rem 0.35rem; text-align: center; border: 1px solid var(--border); background: var(--card-2); }}
@@ -1207,6 +1711,28 @@ def render_dashboard(service: FitStackService, *, days: int = 30) -> str:
     .grade-b {{ border-color: rgba(56, 189, 248, 0.5); background: rgba(56, 189, 248, 0.1); }}
     .grade-c {{ border-color: rgba(245, 158, 11, 0.5); background: rgba(245, 158, 11, 0.1); }}
     .grade-low {{ border-color: rgba(251, 113, 133, 0.5); background: rgba(251, 113, 133, 0.1); }}
+    .food-head {{
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      margin-bottom: 0.55rem;
+    }}
+    .food-head h2 {{ margin: 0; }}
+    .food-tabs {{ display: flex; align-items: center; gap: 0.35rem; flex-wrap: wrap; }}
+    .tab-btn {{
+      background: var(--card-2);
+      color: var(--muted);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 0.22rem 0.65rem;
+      font-size: 0.76rem;
+      cursor: pointer;
+      font-family: inherit;
+    }}
+    .tab-btn.active {{ color: var(--text); border-color: var(--accent); background: rgba(56, 189, 248, 0.12); }}
+    .sync-meta {{ font-size: 0.75rem; color: var(--muted); margin-bottom: 0.5rem; }}
     table {{ width: 100%; border-collapse: collapse; font-size: 0.84rem; }}
     th, td {{ text-align: left; padding: 0.45rem 0.5rem; border-bottom: 1px solid var(--border); }}
     th {{ font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }}
@@ -1217,6 +1743,7 @@ def render_dashboard(service: FitStackService, *, days: int = 30) -> str:
     .badge-pending {{ background: rgba(56, 189, 248, 0.15); color: #38bdf8; }}
     .badge-skipped {{ background: rgba(139, 154, 176, 0.15); color: #94a3b8; }}
     .badge-error {{ background: rgba(251, 113, 133, 0.18); color: #fb7185; }}
+    .hidden {{ display: none; }}
   </style>
 </head>
 <body>
@@ -1241,12 +1768,12 @@ def render_dashboard(service: FitStackService, *, days: int = 30) -> str:
       <div class="card">
         <div class="kpi-label">Avg Sleep ({days}d)</div>
         <div class="kpi-val">{esc(format_sleep(avg_sleep)) if avg_sleep is not None else "—"}</div>
-        <div class="kpi-sub">Target {format_sleep(goals["sleep_target_min"])}</div>
+        <div class="kpi-sub">{esc(sleep_kpi_sub)}</div>
       </div>
       <div class="card">
         <div class="kpi-label">Avg Steps ({days}d)</div>
         <div class="kpi-val">{f"{int(round(avg_steps)):,}" if avg_steps is not None else "—"}</div>
-        <div class="kpi-sub">Baseline {int(goals["baseline_steps"]):,}</div>
+        <div class="kpi-sub">{esc(steps_kpi_sub)}</div>
       </div>
       <div class="card">
         <div class="kpi-label">Avg Protein / Fiber</div>
@@ -1254,9 +1781,9 @@ def render_dashboard(service: FitStackService, *, days: int = 30) -> str:
         <div class="kpi-sub">Target {int(goals["protein_target_g"])}g / {int(goals["fiber_target_g"])}g</div>
       </div>
       <div class="card">
-        <div class="kpi-label">Avg RHR / HRV</div>
-        <div class="kpi-val">{f"{avg_rhr:.0f}" if avg_rhr is not None else "—"} / {f"{avg_hrv:.0f}" if avg_hrv is not None else "—"}</div>
-        <div class="kpi-sub">bpm / ms RMSSD</div>
+        <div class="kpi-label">Recovery (RHR / HRV)</div>
+        <div class="kpi-val">{esc(rec_val_rhr)} bpm · {esc(rec_val_hrv)} ms</div>
+        <div class="kpi-sub">{esc(rec_sub)}</div>
       </div>
       <div class="card">
         <div class="kpi-label">Creatine</div>
@@ -1288,51 +1815,96 @@ def render_dashboard(service: FitStackService, *, days: int = 30) -> str:
 
     <div class="grid-2">
       <section class="card">
-        <h2>Steps <span class="muted">dashed = {int(goals["baseline_steps"]):,}</span></h2>
-        {steps_chart}
-      </section>
-      <section class="card">
-        <h2>Sleep Hours <span class="muted">dashed = {goals["sleep_target_min"] / 60:.1f}h</span></h2>
-        {sleep_chart}
-      </section>
-      <section class="card">
-        <h2>Daily Protein (g) <span class="muted">dashed = {int(goals["protein_target_g"])}g</span></h2>
-        {protein_chart}
-      </section>
-      <section class="card">
-        <h2>Daily Fiber (g) <span class="muted">dashed = {int(goals["fiber_target_g"])}g</span></h2>
-        {fiber_chart}
-      </section>
-      <section class="card">
-        <h2>HRV (ms RMSSD)</h2>
+        <h2>Heart Rate Variability <span class="chart-readout" id="readout-hrv" data-default="{esc(hrv_default)}">{esc(hrv_default)}</span></h2>
+        <div class="chart-legend">
+          <span>Higher = better recovery</span>
+          <span><i class="lg-dot" style="background:#34d399"></i>recovered</span>
+          <span><i class="lg-dot" style="background:#f59e0b"></i>dipped</span>
+          <span>band = normal &plusmn;1 SD</span>
+        </div>
         {hrv_chart}
       </section>
+
       <section class="card">
-        <h2>Resting Heart Rate (bpm)</h2>
+        <h2>Resting Heart Rate <span class="chart-readout" id="readout-rhr" data-default="{esc(rhr_default)}">{esc(rhr_default)}</span></h2>
+        <div class="chart-legend">
+          <span>Lower = better recovery</span>
+          <span><i class="lg-dot" style="background:#34d399"></i>low</span>
+          <span><i class="lg-dot" style="background:#ef4444"></i>elevated</span>
+          <span>band = normal &plusmn;1 SD</span>
+        </div>
         {rhr_chart}
       </section>
-    </div>
 
-    <div class="grid-2">
       <section class="card">
-        <h2>Today's Food Log <span class="mono">{today_totals["calories"]:.0f} kcal</span></h2>
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr><th>Time</th><th>Item</th><th class="num">Cal</th><th class="num">Pro</th><th class="num">Fib</th><th class="num">Net C</th><th>Sync</th></tr>
-            </thead>
-            <tbody>
-              {meals_table_body}
-            </tbody>
-          </table>
+        <h2>Sleep Hours <span class="chart-readout" id="readout-sleep" data-default="{esc(sleep_default)}">{esc(sleep_default)}</span></h2>
+        <div class="chart-legend">
+          <span>dashed = {sleep_target_h:.1f}h target</span>
+          <span><i class="lg-dot" style="background:#f59e0b"></i>late weeknight bed (&ge; {esc(cutoff_lbl)})</span>
         </div>
+        {sleep_chart}
       </section>
 
       <section class="card">
-        <h2>Weight Trend (Sunday Weigh-Ins)</h2>
+        <h2>Steps <span class="chart-readout" id="readout-steps" data-default="{esc(steps_default)}">{esc(steps_default)}</span></h2>
+        {steps_chart}
+      </section>
+
+      <section class="card">
+        <h2>Daily Calories <span class="chart-readout" id="readout-calories" data-default="{esc(cals_default)}">{esc(cals_default)}</span></h2>
+        <div class="chart-legend">
+          <span>shaded = target zone ({int(cal_low):,}–{int(cal_high):,})</span>
+          <span>dashed = watch burn</span>
+        </div>
+        {calories_chart}
+      </section>
+
+      <section class="card">
+        <h2>Daily Protein (g) <span class="chart-readout" id="readout-protein" data-default="{esc(protein_default)}">{esc(protein_default)}</span></h2>
+        {protein_chart}
+      </section>
+
+      <section class="card">
+        <h2>Daily Fiber (g) <span class="chart-readout" id="readout-fiber" data-default="{esc(fiber_default)}">{esc(fiber_default)}</span></h2>
+        {fiber_chart}
+      </section>
+
+      <section class="card">
+        <h2>Weight Trend <span class="chart-readout" id="readout-weight" data-default="{esc(weight_default)}">{esc(weight_default)}</span></h2>
         {weight_chart}
       </section>
     </div>
+
+    <section class="card card-gap">
+      <div class="food-head">
+        <h2>Food Log</h2>
+        <div class="food-tabs">
+          <button type="button" class="tab-btn active" id="tab-today" onclick="switchFoodDay('today')">Today ({today_totals["calories"]:.0f} kcal)</button>
+          <button type="button" class="tab-btn" id="tab-yesterday" onclick="switchFoodDay('yesterday')">Yesterday ({yesterday_totals["calories"]:.0f} kcal)</button>
+        </div>
+      </div>
+      <div class="sync-meta">{esc(sync_note)} &middot; Tap or hover any chart bar/dot for exact values.</div>
+      <div class="table-wrap" id="food-today">
+        <table>
+          <thead>
+            <tr><th>Time</th><th>Item</th><th class="num">Cal</th><th class="num">Pro</th><th class="num">Fib</th><th class="num">Net C</th><th>Sync</th></tr>
+          </thead>
+          <tbody>
+            {today_meals_body}
+          </tbody>
+        </table>
+      </div>
+      <div class="table-wrap hidden" id="food-yesterday">
+        <table>
+          <thead>
+            <tr><th>Time</th><th>Item</th><th class="num">Cal</th><th class="num">Pro</th><th class="num">Fib</th><th class="num">Net C</th><th>Sync</th></tr>
+          </thead>
+          <tbody>
+            {yesterday_meals_body}
+          </tbody>
+        </table>
+      </div>
+    </section>
 
     <section class="card">
       <h2>Recent Lift Logs</h2>
@@ -1348,6 +1920,37 @@ def render_dashboard(service: FitStackService, *, days: int = 30) -> str:
       </div>
     </section>
   </div>
+  <script>
+    function setChartReadout(chartId, text, active) {{
+      const el = document.getElementById("readout-" + chartId);
+      if (!el) return;
+      el.textContent = active ? text : (el.dataset.default || "");
+      el.classList.toggle("active-tip", !!active);
+    }}
+    document.querySelectorAll(".chart-hit").forEach(hit => {{
+      const cid = hit.dataset.chart;
+      const tip = hit.dataset.tip || "";
+      hit.addEventListener("mouseenter", () => setChartReadout(cid, tip, true));
+      hit.addEventListener("mouseleave", () => setChartReadout(cid, "", false));
+      hit.addEventListener("click", (e) => {{
+        e.stopPropagation();
+        setChartReadout(cid, tip, true);
+      }});
+    }});
+    document.addEventListener("click", () => {{
+      document.querySelectorAll(".chart-readout.active-tip").forEach(el => {{
+        el.textContent = el.dataset.default || "";
+        el.classList.remove("active-tip");
+      }});
+    }});
+    function switchFoodDay(which) {{
+      const isToday = which === "today";
+      document.getElementById("food-today").classList.toggle("hidden", !isToday);
+      document.getElementById("food-yesterday").classList.toggle("hidden", isToday);
+      document.getElementById("tab-today").classList.toggle("active", isToday);
+      document.getElementById("tab-yesterday").classList.toggle("active", !isToday);
+    }}
+  </script>
 </body>
 </html>
 """

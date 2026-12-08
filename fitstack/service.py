@@ -877,6 +877,7 @@ class FitStackService:
                     "resting_hr": rhr.get("bpm") if isinstance(rhr, dict) else None,
                     "hrv_ms": hrv.get("rmssd_ms") if isinstance(hrv, dict) else None,
                     "sleep_min": sleep.get("minutes_asleep"),
+                    "sleep_awake_min": sleep.get("minutes_awake"),
                     "sleep_start": sleep.get("start"),
                     "calories_in": cals,
                     "protein_g": prot,
@@ -906,13 +907,23 @@ class FitStackService:
         ]
 
         yesterday = today - timedelta(days=1)
+        yesterday_str = yesterday.isoformat()
         yesterday_grade = self.compute_grade_for_day(yesterday)
 
         return {
             "today": today_str,
+            "yesterday": yesterday_str,
             "today_totals": self.get_daily_totals(today_str),
+            "yesterday_totals": self.get_daily_totals(yesterday_str),
             "yesterday_grade": yesterday_grade,
             "yesterday_grade_strip": format_grade_strip(yesterday_grade, label="Yesterday"),
+            "sync_schedule": {
+                "scheduler_enabled": self.settings.scheduler_enabled,
+                "morning_check_time": self.settings.morning_check_time,
+                "timezone": self.settings.timezone_name,
+                "scheduled_sync_time": f"{self.settings.morning_check_time} {self.settings.timezone_name}",
+                "next_scheduled_sync": self._next_scheduled_sync_iso(),
+            },
             "goals": goals,
             "series": series,
             "weights": weight_series,

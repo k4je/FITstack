@@ -8,7 +8,7 @@ import threading
 import unittest
 import urllib.error
 import urllib.request
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -487,6 +487,74 @@ class ApiMcpWebIntegrationTests(unittest.TestCase):
         self.assertTrue(pending["scheduler_enabled"])
         self.assertEqual(pending["scheduled_sync_time"], "07:15 America/New_York")
         self.assertIn("07:15 America/New_York", pending["note"])
+
+    def test_dashboard_renders_upgraded_charts_recovery_and_food_tabs(self) -> None:
+        today = self.service.today_local()
+        for offset, (hrv, rhr, steps, cals_burn, bed_hr) in enumerate(
+            [
+                (40.0, 60.0, 5200, 2300, 22),
+                (45.0, 58.0, 7100, 2500, 21),
+                (52.0, 56.0, 8400, 2650, 21),
+                (48.0, 57.0, 6400, 2400, 23),
+            ]
+        ):
+            d = today - timedelta(days=3 - offset)
+            d_str = d.isoformat()
+            nxt_str = (d + timedelta(days=1)).isoformat()
+            self.db.upsert_daily_health(
+                {
+                    "date": d_str,
+                    "steps": steps,
+                    "total_calories_kcal": cals_burn,
+                    "resting_heart_rate": {"bpm": rhr},
+                    "daily_hrv": {"rmssd_ms": hrv},
+                    "sleep": {
+                        "start": f"{(d - timedelta(days=1)).isoformat()}T{bed_hr:02d}:30:00-05:00",
+                        "minutes_asleep": 430,
+                        "minutes_awake": 18,
+                    },
+                }
+            )
+            if offset == 3:
+                self.db.upsert_daily_health(
+                    {
+                        "date": nxt_str,
+                        "sleep": {
+                            "start": f"{d_str}T21:45:00-05:00",
+                            "minutes_asleep": 440,
+                            "minutes_awake": 15,
+                        },
+                    }
+                )
+        yday = (today - timedelta(days=1)).isoformat()
+        self._req(
+            "POST",
+            "/api/meals",
+            body={
+                "date": yday,
+                "time": "12:00",
+                "name": "Yesterday chicken bowl",
+                "calories": 650,
+                "protein_g": 55,
+                "fat_g": 18,
+                "carbs_g": 60,
+                "fiber_g": 12,
+                "idempotency_key": "dash-yday-1",
+            },
+        )
+        status, html_dash = self._req("GET", "/dashboard?days=14", token=None)
+        self.assertEqual(status, 200)
+        self.assertIn("Heart Rate Variability", html_dash)
+        self.assertNotIn("ms RMSSD", html_dash)
+        self.assertIn("Higher = better recovery", html_dash)
+        self.assertIn("Lower = better recovery", html_dash)
+        self.assertIn("Daily Calories", html_dash)
+        self.assertIn("readout-hrv", html_dash)
+        self.assertIn("readout-rhr", html_dash)
+        self.assertIn("avg 46", html_dash)
+        self.assertIn("switchFoodDay('yesterday')", html_dash)
+        self.assertIn("Yesterday chicken bowl", html_dash)
+        self.assertIn("Avg bed", html_dash)
 
     def test_legacy_migration_is_idempotent(self) -> None:
         with tempfile.TemporaryDirectory() as src_tmp:
