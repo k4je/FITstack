@@ -530,10 +530,45 @@ class FitStackService:
     def list_journal(self, limit: int = 30) -> list[dict[str, Any]]:
         return self.db.list_journal(limit=limit)
 
+    def _next_scheduled_sync_iso(self, now_local: datetime | None = None) -> str | None:
+        if not self.settings.scheduler_enabled:
+            return None
+        now = now_local or datetime.now(self.settings.tz)
+        try:
+            sched_time = datetime.strptime(self.settings.morning_check_time, "%H:%M").time()
+        except ValueError:
+            return None
+        today_run = datetime.combine(now.date(), sched_time, tzinfo=self.settings.tz)
+        if today_run <= now:
+            next_run = datetime.combine(
+                now.date() + timedelta(days=1), sched_time, tzinfo=self.settings.tz
+            )
+        else:
+            next_run = today_run
+        return next_run.isoformat()
+
     def list_pending_sync(self) -> dict[str, Any]:
+        sched_label = f"{self.settings.morning_check_time} {self.settings.timezone_name}"
+        next_sync = self._next_scheduled_sync_iso()
+        if self.settings.scheduler_enabled:
+            note = (
+                f"Meals stay pending during the day so edits/deletes remain free, and yesterday's "
+                f"meals batch-sync to Google Health during the daily check at {sched_label}"
+                + (f" (next run: {next_sync}). " if next_sync else ". ")
+                + "Pending items for yesterday before that time, or for today, are normal and waiting for the scheduled run."
+            )
+        else:
+            note = (
+                "Automatic daily scheduler is disabled; call run_daily_check to push pending "
+                "meals to Google Health."
+            )
         return {
             "meals": self.db.list_meals(sync_status="pending"),
             "weights": self.db.list_weights(sync_status="pending"),
+            "scheduler_enabled": self.settings.scheduler_enabled,
+            "scheduled_sync_time": sched_label,
+            "next_scheduled_sync": next_sync,
+            "note": note,
         }
 
     # --- Unified Day View (hides Google's wake-date sleep quirk!) ---

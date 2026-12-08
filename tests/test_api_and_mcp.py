@@ -462,6 +462,32 @@ class ApiMcpWebIntegrationTests(unittest.TestCase):
         backups = list(self.settings.backup_dir.glob("fitstack-*.db.gz"))
         self.assertEqual(len(backups), 1)
 
+    def test_list_pending_sync_includes_schedule_hint(self) -> None:
+        s, b = self._req("GET", "/api/sync/pending")
+        self.assertEqual(s, 200)
+        data = json.loads(b)
+        self.assertIn("meals", data)
+        self.assertIn("weights", data)
+        self.assertEqual(data["scheduled_sync_time"], "08:00 America/New_York")
+        self.assertFalse(data["scheduler_enabled"])
+        self.assertIsNone(data["next_scheduled_sync"])
+        self.assertIn("run_daily_check", data["note"])
+
+        # Verify next_scheduled_sync calculation when scheduler is enabled
+        enabled_settings = Settings(
+            **{**self.settings.__dict__, "scheduler_enabled": True, "morning_check_time": "07:15"}
+        )
+        svc = FitStackService(self.db, enabled_settings, google_client=self.mock_gh)
+        tz = ZoneInfo("America/New_York")
+        before = datetime(2026, 12, 8, 6, 40, tzinfo=tz)
+        after = datetime(2026, 12, 8, 7, 20, tzinfo=tz)
+        self.assertEqual(svc._next_scheduled_sync_iso(before), "2026-12-08T07:15:00-05:00")
+        self.assertEqual(svc._next_scheduled_sync_iso(after), "2026-12-09T07:15:00-05:00")
+        pending = svc.list_pending_sync()
+        self.assertTrue(pending["scheduler_enabled"])
+        self.assertEqual(pending["scheduled_sync_time"], "07:15 America/New_York")
+        self.assertIn("07:15 America/New_York", pending["note"])
+
     def test_legacy_migration_is_idempotent(self) -> None:
         with tempfile.TemporaryDirectory() as src_tmp:
             src = Path(src_tmp)

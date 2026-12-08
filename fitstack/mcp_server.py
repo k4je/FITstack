@@ -234,7 +234,10 @@ MCP_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "list_pending_sync",
-        "description": "List meals and weigh-ins not yet synced to Google Health.",
+        "description": (
+            "List meals and weigh-ins staged for Google Health sync, along with the "
+            "scheduled daily batch-sync time and next run timestamp."
+        ),
         "inputSchema": {"type": "object", "properties": {}},
     },
     {
